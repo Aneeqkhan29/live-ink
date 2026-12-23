@@ -61,6 +61,10 @@ If something breaks on your setup, please [open an issue](https://github.com/Ane
 
 [Support me on Patreon](https://www.patreon.com/cw/novascripts)
 
+## Credits
+
+The tokens in the pictures are by Forgotten Adventures and come with the D&D 5e system. They are not part of this module.
+
 ## License
 
 MIT
