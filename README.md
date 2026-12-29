@@ -12,7 +12,7 @@ The GM and players can use it to plan during a fight, mark a route or make a qui
 
 In Foundry, open Add-on Modules and click Install Module.
 
-Paste this manifest URL: https://github.com/Aneeqkhan29/live-ink/releases/latest/download/module.json
+Paste this manifest URL: https://github.com/NovaScriptsVTT/live-ink/releases/latest/download/module.json
 
 Click Install, then enable Live Ink in your world.
 
@@ -53,7 +53,7 @@ Finished lines are normal Foundry drawings, so you can also move, edit or delete
 
 Live Ink needs Foundry VTT v14. It has been tested on v14.371 with D&D 5e 6.1.2, as GM and as a player. Other systems and touch screens have not been tested yet.
 
-If something breaks on your setup, please [open an issue](https://github.com/Aneeqkhan29/live-ink/issues) and include your Foundry and system versions.
+If something breaks on your setup, please [open an issue](https://github.com/NovaScriptsVTT/live-ink/issues) and include your Foundry and system versions.
 
 ## Community and support
 
