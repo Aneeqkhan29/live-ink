@@ -1,11 +1,22 @@
-import { canDraw, cancel, clearLines, isActive, setActive, start } from "./pen.js";
+import { openBoard } from "./board.js";
+import { arrowHead, simplify } from "./geometry.js";
+import { baseData, clearLines, getOutput, intoLine, isTouched, joinLastTwo, lineData, setOutput, sources, undo } from "./lines.js";
+import { flatten, outlineOf, paintLine, styles } from "./paint.js";
+import { canDraw, cancel, isActive, pointer, setActive, start } from "./pen.js";
 import { clearPreviews, keyOf, listen, removePreview } from "./previews.js";
-import { ID, registerSettings } from "./settings.js";
-import { hideStrip, showStrip } from "./strip.js";
+import { getChoices, ID, lineWidth, maySave, registerSettings, setChoice, textSize } from "./settings.js";
+import { extras, hideStrip, markChosen, placeStrip, showStrip } from "./strip.js";
+import { Stroke, textData, tools } from "./tools.js";
 
 const TOOL = "liveInk";
 
 Hooks.once("init", () => {
+  // What an add-on needs to bring its own tools
+  game.modules.get(ID).api = {
+    tools, styles, sources, extras, pointer, Stroke, getChoices, setChoice, maySave, lineWidth, textSize, getOutput, setOutput,
+    paintLine, flatten, outlineOf, simplify, arrowHead, baseData, lineData, textData, isTouched, intoLine, joinLastTwo,
+    markChosen, setActive, redrawStrip
+  };
   registerSettings({
     onPlayersDrawChange: () => {
       if (!canDraw()) setActive(false);
@@ -25,7 +36,7 @@ Hooks.once("init", () => {
   });
   // These two only act while the pen is on. Otherwise Foundry handles the key as usual.
   game.keybindings.register(ID, "leave", {
-    name: "COMMON.Close",
+    name: "APPLICATION.ACTIONS.Close",
     uneditable: [{ key: "Escape" }],
     onDown: () => isActive() && (setActive(false), true),
     ...first
@@ -35,7 +46,7 @@ Hooks.once("init", () => {
     uneditable: [{ key: "KeyZ", modifiers: [KeyboardManager.MODIFIER_KEYS.CONTROL] }],
     onDown: () => {
       if (!isActive() || !canvas.ready) return false;
-      canvas.drawings.undoHistory();
+      undo();
       return true;
     },
     ...first
@@ -45,8 +56,7 @@ Hooks.once("init", () => {
 Hooks.once("ready", () => {
   listen();
   start((active) => {
-    if (active) showStrip({ onClear: clearLines, onClose: () => setActive(false) });
-    else hideStrip();
+    redrawStrip();
     markTool(active);
   });
   // Choosing another map tool puts the pen away
@@ -71,6 +81,13 @@ Hooks.on("getSceneControlButtons", (controls) => {
   }
 });
 
+function redrawStrip() {
+  if (isActive()) showStrip({ onClear: clearLines, onClose: () => setActive(false), onBoard: openBoard });
+  else hideStrip();
+}
+
+window.addEventListener("resize", () => placeStrip());
+
 function markTool(active) {
   for (const { tools } of Object.values(ui.controls.controls)) if (tools[TOOL]) tools[TOOL].active = active;
   ui.controls.render();
@@ -81,15 +98,17 @@ Hooks.on("refreshDrawing", (drawing, flags) => {
   const stroke = document.getFlag(ID, "stroke");
   if (!stroke) return;
   removePreview(keyOf(document.author?.id, stroke)); // The saved Drawing is on screen now
-  if (flags?.refreshShape && document.shape.type === "p") roundEnds(shape, document);
+  if (flags?.refreshShape) repaint(shape, document);
 });
 
-/** Foundry draws lines with flat ends. Pen lines get round ones. */
-function roundEnds(graphics, { shape: { points }, strokeWidth, strokeColor, strokeAlpha, fillType }) {
-  if (fillType || strokeAlpha < 1) return;
-  for (const i of [0, points.length - 2]) {
-    graphics.beginFill(strokeColor, 1).drawCircle(points[i], points[i + 1], strokeWidth / 2).endFill();
-  }
+/** Foundry draws open lines with flat ends and in one style. Lines made here get round ends and their own style. */
+function repaint(graphics, document) {
+  const { shape, strokeWidth, strokeColor, strokeAlpha, bezierFactor, fillType, text } = document;
+  const style = document.getFlag(ID, "style") ?? "";
+  if (text || fillType || !(shape.type === "p" || styles.has(style))) return;
+  graphics.clear();
+  const points = shape.type === "p" ? shape.points : outlineOf(document);
+  paintLine(graphics, points, { width: strokeWidth, color: strokeColor, alpha: strokeAlpha, smooth: bezierFactor > 0, style });
 }
 
 Hooks.on("canvasTearDown", () => {

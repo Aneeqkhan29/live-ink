@@ -1,18 +1,24 @@
-// The pen and the eraser: from pointer to saved Drawing.
-import { boundsOf, simplify, touchesPath } from "./geometry.js";
-import { drawPreview, keyOf, removeLater, removePreview, send } from "./previews.js";
-import { getChoices, ID, lineWidth, mayDraw } from "./settings.js";
-
-const SEND_EVERY = 50; // Milliseconds between live updates
-const MAX_NUMBERS = 6000; // A longer line is saved in parts
-const ERASER_REACH = 8; // Screen pixels
+// From the pointer to the chosen tool.
+import { getChoices, mayDraw, maySave } from "./settings.js";
+import { tools } from "./tools.js";
 
 let active = false;
-let gesture = null; // The stroke or eraser drag in progress
+let gesture = null; // What the chosen tool is doing right now
 let onToggle = () => {};
+
+/** An add-on can move the pointer, for example to the grid: adjust(point, event, tool) gives back the point to use. */
+export const pointer = { adjust: null };
 
 export const isActive = () => active;
 export const canDraw = () => mayDraw(game.user);
+
+/** The tools this person may use. Without the drawing permission only those that can fade. */
+export const myTools = () => [...tools].filter(([, tool]) => (!tool.saves || maySave(game.user)) && (!tool.gmOnly || game.user.isGM));
+
+export const currentTool = () => {
+  const { tool } = getChoices();
+  return myTools().some(([id]) => id === tool) ? tool : "pen";
+};
 
 export function setActive(value) {
   value = value && canDraw();
@@ -39,10 +45,11 @@ function onDown(event) {
   document.activeElement?.blur();
   if (gesture) return;
   if (game.paused && !game.user.isGM) return ui.notifications.warn("GAME.PausedWarning", { localize: true });
+  const point = mapPoint(event);
+  const work = tools.get(currentTool()).start(point, event);
+  if (!work) return;
   event.target.setPointerCapture?.(event.pointerId);
-  const { tool } = getChoices();
-  gesture = tool === "eraser" ? { tool, marked: new Set() } : newStroke();
-  gesture.pointer = event.pointerId;
+  gesture = { work, pointer: event.pointerId, last: null };
   follow(event);
 }
 
@@ -59,136 +66,32 @@ function onUp(event) {
   finish();
 }
 
-/** Move the pen or eraser to where the pointer is now. */
-function follow(event) {
+function mapPoint(event) {
   const { width, height } = canvas.dimensions;
   const point = canvas.canvasCoordinatesFromClient({ x: event.clientX, y: event.clientY });
-  const x = Math.round(Math.clamp(point.x, 0, width) * 10) / 10;
-  const y = Math.round(Math.clamp(point.y, 0, height) * 10) / 10;
-  const from = gesture.last ?? { x, y };
-  if (gesture.last && Math.hypot(x - from.x, y - from.y) * canvas.stage.scale.x < 1) return;
-  gesture.last = { x, y };
-  if (gesture.tool === "eraser") markTouched(from, gesture.last);
-  else extendStroke(x, y);
+  const round = (value, max) => Math.round(Math.clamp(value, 0, max) * 10) / 10;
+  const place = { x: round(point.x, width), y: round(point.y, height) };
+  return pointer.adjust?.(place, event, currentTool()) ?? place;
+}
+
+/** Tell the tool where the pointer is now, unless it has moved less than a screen pixel. */
+function follow(event) {
+  const point = mapPoint(event);
+  const { last } = gesture;
+  if (last && Math.hypot(point.x - last.x, point.y - last.y) * canvas.stage.scale.x < 1) return;
+  gesture.last = point;
+  gesture.work.move(point, event);
 }
 
 function finish() {
-  const done = gesture;
+  const { work } = gesture;
   gesture = null;
-  if (done.tool === "eraser") erase(done);
-  else saveStroke(done);
+  work.finish();
 }
 
-/** Drop the stroke or eraser drag without saving anything. */
+/** Stop without saving anything. */
 export function cancel() {
-  if (!gesture) return;
-  const dropped = gesture;
+  const work = gesture?.work;
   gesture = null;
-  if (dropped.tool === "eraser") return unmark(dropped);
-  clearTimeout(dropped.timer);
-  removePreview(keyOf(game.user.id, dropped.id));
-  send({ stroke: dropped.id, state: "cancel" });
-}
-
-/* Pen */
-
-const newStroke = () => ({
-  tool: "pen", id: foundry.utils.randomID(), scene: canvas.scene, level: canvas.level,
-  color: getChoices().color, width: lineWidth(), points: [], unsent: [], timer: null
-});
-
-function extendStroke(x, y) {
-  const stroke = gesture;
-  stroke.points.push(x, y);
-  stroke.unsent.push(x, y);
-  drawPreview(keyOf(game.user.id, stroke.id), { color: stroke.color, width: stroke.width, points: [x, y] });
-  stroke.timer ??= setTimeout(() => sendPoints(stroke), SEND_EVERY);
-  if (stroke.points.length >= MAX_NUMBERS) {
-    const next = Object.assign(newStroke(), { pointer: stroke.pointer, last: stroke.last, color: stroke.color, width: stroke.width });
-    finish();
-    gesture = next;
-    extendStroke(x, y);
-  }
-}
-
-function sendPoints(stroke) {
-  clearTimeout(stroke.timer);
-  stroke.timer = null;
-  const { id, color, width } = stroke;
-  while (stroke.unsent.length) send({ stroke: id, color, width, points: stroke.unsent.splice(0, 1000) });
-}
-
-async function saveStroke(stroke) {
-  const key = keyOf(game.user.id, stroke.id);
-  sendPoints(stroke);
-  send({ stroke: stroke.id, state: "end" });
-  removeLater(key);
-  try {
-    await stroke.scene.createEmbeddedDocuments("Drawing", [toDrawing(stroke)]);
-  } catch (error) {
-    removePreview(key);
-    send({ stroke: stroke.id, state: "cancel" });
-    throw error;
-  }
-}
-
-/** The data of a normal Foundry Drawing, so lines stay on the map even without this module. */
-function toDrawing({ id, points, color, width, level }) {
-  const data = {
-    author: game.user.id,
-    elevation: level?.elevation.base ?? 0,
-    levels: level ? [level.id] : [],
-    sort: Math.max(canvas.drawings.getMaxSort() + 1, 0),
-    flags: { [ID]: { stroke: id } }
-  };
-  const box = boundsOf(points);
-  if (Math.hypot(box.width, box.height) < width / 2) { // A tap makes a round dot
-    return {
-      ...data, x: box.x + (box.width - width) / 2, y: box.y + (box.height - width) / 2,
-      shape: { type: "e", width, height: width },
-      strokeWidth: 0, fillType: CONST.DRAWING_FILL_TYPES.SOLID, fillColor: color, fillAlpha: 1
-    };
-  }
-  const line = simplify(points, 0.6 / canvas.stage.scale.x);
-  return {
-    ...data, x: box.x, y: box.y,
-    shape: { type: "p", width: box.width, height: box.height, points: line.map((n, i) => n - (i % 2 ? box.y : box.x)) },
-    strokeWidth: width, strokeColor: color, strokeAlpha: 1, bezierFactor: 0.5
-  };
-}
-
-/* Eraser and clear: only lines made with this pen, and only those this person may delete */
-
-const isErasable = (line) => line.getFlag(ID, "stroke") && line.isOwner && !line.locked;
-
-/** The GM clears every pen line on the map, a player only their own. Undo brings them back. */
-export async function clearLines() {
-  if (!canvas.ready || !canDraw()) return;
-  const ids = canvas.scene.drawings.filter((line) => line.viewed && isErasable(line)).map((line) => line.id);
-  if (ids.length) await canvas.scene.deleteEmbeddedDocuments("Drawing", ids);
-}
-
-function markTouched(from, to) {
-  const reach = ERASER_REACH / canvas.stage.scale.x;
-  for (const drawing of canvas.drawings.placeables) {
-    const line = drawing.document;
-    if (gesture.marked.has(line.id) || !drawing.visible || !isErasable(line)) continue;
-    if (!isTouched(line, from, to, reach)) continue;
-    gesture.marked.add(line.id);
-    drawing.shape.alpha = 0.25;
-  }
-}
-
-function isTouched({ _shape: shape, strokeWidth }, from, to, reach) {
-  if (shape.type === "polygon") return touchesPath(shape.points, from.x, from.y, to.x, to.y, reach + strokeWidth / 2);
-  return touchesPath([shape.x, shape.y, shape.x, shape.y], from.x, from.y, to.x, to.y, reach + (shape.radiusX ?? 0));
-}
-
-async function erase({ marked }) {
-  const ids = [...marked].filter((id) => canvas.scene.drawings.has(id));
-  if (ids.length) await canvas.scene.deleteEmbeddedDocuments("Drawing", ids);
-}
-
-function unmark({ marked }) {
-  for (const id of marked) canvas.drawings.get(id)?.renderFlags.set({ refreshState: true });
+  work?.cancel();
 }

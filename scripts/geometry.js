@@ -65,3 +65,44 @@ export function boundsOf(points) {
   }
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
+
+/* Shapes, as lines the pen can draw */
+
+/** A line from a to b with an arrow head at b, in one go: a, b, left, b, right. */
+export function arrowPoints(ax, ay, bx, by, width) {
+  return [ax, ay, ...arrowHead(ax, ay, bx, by, width)];
+}
+
+/** The end of an arrow at b that comes from a. */
+export function arrowHead(ax, ay, bx, by, width) {
+  const length = Math.hypot(bx - ax, by - ay);
+  const size = Math.min(8 + width * 3, length * 0.6);
+  const angle = Math.atan2(by - ay, bx - ax);
+  const corner = (turn) => [bx - size * Math.cos(angle + turn), by - size * Math.sin(angle + turn)];
+  return [bx, by, ...corner(0.5), bx, by, ...corner(-0.5)];
+}
+
+export const rectanglePoints = (ax, ay, bx, by) => [ax, ay, bx, ay, bx, by, ax, by, ax, ay];
+
+export function ellipsePoints(ax, ay, bx, by, steps = 64) {
+  const points = [];
+  for (let i = 0; i <= steps; i++) {
+    const angle = (i % steps) * 2 * Math.PI / steps;
+    points.push((ax + bx) / 2 + (bx - ax) / 2 * Math.cos(angle), (ay + by) / 2 + (by - ay) / 2 * Math.sin(angle));
+  }
+  return points;
+}
+
+/** With Shift: lines turn in steps of 45 degrees. */
+export function straighten(ax, ay, bx, by) {
+  const step = Math.PI / 4;
+  const angle = Math.round(Math.atan2(by - ay, bx - ax) / step) * step;
+  const length = Math.hypot(bx - ax, by - ay);
+  return [ax + length * Math.cos(angle), ay + length * Math.sin(angle)];
+}
+
+/** With Shift: rectangles become squares and ellipses become circles. */
+export function square(ax, ay, bx, by) {
+  const size = Math.max(Math.abs(bx - ax), Math.abs(by - ay));
+  return [ax + size * (Math.sign(bx - ax) || 1), ay + size * (Math.sign(by - ay) || 1)];
+}
